@@ -27,14 +27,14 @@ All of these compile, and most pass covenant validation:
 |---|-----------|---------------------|
 | 1 | Route declared for a journal nobody connected | `KeyNotFoundException` from `entryToJournal` at pump build |
 | 2 | Route from an entry type no manifest produces | Dead route, silent no-op |
-| 3 | Transmuter registered as interface, resolved as concrete | Runtime validation error (Rule 4) — was a silent pump death before PR #64 |
+| 3 | Transmuter registered as interface, resolved as concrete | Runtime validation error (Rule 4, added in PR #56) — before that, a pump death at first resolution |
 | 4 | Two filtered routes with overlapping predicates | **Both fire** — with no declaration of whether the author meant alternatives or fan-out |
 | 5 | Two agent leaves connected to one `AgentEntry` journal | Validates clean; both providers answer every prompt; tool entries fault non-tool siblings |
 | 6 | `EnableTools()` without tool routes | Claude emits `AgentToolCall`; unknown-tool guard saves the hang, but the covenant is silently partial |
 | 7 | `RouteFileSystemTools()` without `EnableTools()` | Dead routes, silent no-op |
 | 8 | `EnableStreaming()` + `EnableTools()` | Runtime throw at registration |
 | 9 | Manifest declares types the leaf never writes (or omits ones it does) | Nothing ties declaration to behavior; validation reasons over fiction |
-| 10 | `DisposeAsync` on a never-started daemon | `InvalidOperationException` (`Stopped → Completed` invalid) |
+| 10 | `DisposeAsync` on a never-started daemon | `InvalidOperationException` (`Stopped → Completed` invalid) — **addressed by PR #73** |
 
 (#1–4: `src/Coven.Core/Covenants/`; #5: every `*AgentSession` tails the shared journal filtering only `IDraft`/acks; #6–8: `ClaudeAgentsServiceCollectionExtensions`, `FileSystemCompanionCovenantExtensions`; #9: every `*CovenBuilderExtensions`; #10: `ContractDaemon.Transition`.)
 
@@ -84,7 +84,11 @@ covenant.Dispatch(agents, d => d
     .Terminal<AgentThought>());
 ```
 
-Per entry: **all** matching `Tee` routes fire (order-independent, so they must not depend on each other), plus **at most one** `On` route (first match in declaration order). Value-level predicates can't be proven disjoint by any type system, so we don't try — ordering makes `On` overlap harmless by construction, and `Tee` makes intentional multi-match a visible declaration instead of an emergent property of predicate shapes.
+Per entry: **all** matching `Tee` routes fire (order-independent, so they must not depend on each other), plus **at most one** `On` route (first match in declaration order). Value-level predicates can't be proven disjoint by any type system, so we don't try — ordering makes `On` overlap harmless by construction, and `Tee` makes intentional multi-match a visible declaration instead of an emergent property of predicate shapes. This replaces validation Rule 2 (multiple routes per source require filters on every route), which is deleted rather than ported.
+
+**Execution model.** The `On` group for a source journal runs as one pump with one cursor, so its cases are evaluated in order against each entry. Each `Tee` runs as its own pump with its own cursor (see [Durable Scrivener](durable-scrivener.vine), `cursors`), so a slow projection never delays routing and vice versa.
+
+**Cost.** Today every route is an independent pump; collapsing a journal's `On` cases into one pump serializes them. A slow `On` transmuter now delays every other `On` case on the same journal (head-of-line blocking). That is the price of ordered first-match; transmuters that do slow work should hand off to a branch rather than block the dispatcher.
 
 Coverage composes: an entry type is satisfied by ≥1 `On`, or by `Terminal`; `Tee`s never consume, so `Tee<T>` + `Terminal<T>` expresses "observed by projections, routed nowhere" — the telemetry pattern. The generated `IEntryCases<TJournal>` interface (§4) carries one member per entry type in the branch, so an unhandled entry type is a compile error, and adding an entry type to a branch breaks every dispatcher that consumes it — the change screams at compile time instead of silently terminal-ing.
 
@@ -106,7 +110,7 @@ public sealed class ClaudeRegistration
 
 ```csharp
 ToolCapability<ClaudeManifest> tools = registration.EnableTools();
-covenant.RouteFileSystemTools(tools, filesystem);
+covenant.Dispatch(agents, d => d.RouteFileSystemTools(tools, filesystem));
 ```
 
 Tools-without-routing can't happen (the token's only consumer is a routing call — an unused token is an analyzer diagnostic, CS-style "unused local" for capabilities). Routing-without-tools can't happen (no token, no call). Streaming+tools can't happen (no such method). Three runtime checks deleted.
@@ -138,7 +142,7 @@ C# cannot express type-level sets ("the connected-journal set contains `AgentEnt
 
 ### 6. Runtime remainder
 
-- Daemon lifecycle stays runtime (typestate handles for daemons are not worth the ceremony), but `Stopped → Completed` becomes a legal no-op — dispose-without-start is cleanup, not a protocol violation (#10).
+- Daemon lifecycle stays runtime (typestate handles for daemons are not worth the ceremony), but `Stopped → Completed` becomes a legal no-op — dispose-without-start is cleanup, not a protocol violation (#10). PR #73 implements this. Open question it leaves: the no-op writes no `StatusChanged(Completed)`, so `WaitFor(Completed)` on a never-started daemon waits forever. The cursor-based waits in [Durable Scrivener](durable-scrivener.vine) (`contract`) should decide whether a never-started daemon reports `Completed` or `WaitFor` fails fast.
 - Gateway/API failures stay runtime and keep the `Status.Failed` → ritual propagation spine.
 - `Validate()` shrinks to: journal-sharing check (backstop for hosts without the analyzer) and route/terminal exclusion. Each surviving rule documents *why* it can't move up the ladder.
 
@@ -152,12 +156,14 @@ services.BuildCoven(coven =>
     var chat = coven.UseConsoleChat(consoleConfig);
     var (agents, tools) = coven.UseClaudeAgents(claudeConfig, r => r.EnableTools());
     var filesystem = coven.UsePosixFileSystem(fs => fs.Root = fsRoot);
+    var audit = coven.UseAuditLog(auditConfig);                     // illustrative projection branch
 
     coven.Covenant(c =>
     {
         var chatC = c.Connect(chat);
         var agentsC = c.Connect(agents);
         var fsC = c.Connect(filesystem);
+        var auditC = c.Connect(audit);
 
         c.Dispatch(chatC, d => d
             .On<ChatAfferent>(to: agentsC, msg => new AgentPrompt(msg.Sender, msg.Text)));
@@ -183,9 +189,9 @@ Every wiring mistake enumerated in Motivation is now a red squiggle, not a 2 a.m
 
 Breaking — target a major version. Staged so each stage ships value alone:
 
-1. **Stage 1 (pure C#, no codegen)**: `Connected<T>` tokens, fused route+registration (delete Rule 4), registration typestate + `ToolCapability`, legalize dispose-without-start. Old `Routes(c => ...)` surface kept `[Obsolete]` for one minor.
-2. **Stage 2 (generator)**: `IProduce<>`/`IConsume<>` markers, generated manifests, generated `IEntryCases<TJournal>`, `Dispatch` replaces filtered-route fan-out.
-3. **Stage 3 (analyzer)**: `Coven.Analyzers` with COVEN001–005, wired into `Directory.Build.props`.
+1. **Stage 1 (pure C#, no codegen)**: `Connected<T>` tokens, fused route+registration (delete Rule 4), registration typestate + `ToolCapability`. (Dispose-without-start is already legal via PR #73.) Old `Routes(c => ...)` surface kept `[Obsolete]` for one minor.
+2. **Stage 2 (generator)**: `IProduce<>`/`IConsume<>` markers, generated manifests, generated `IEntryCases<TJournal>`, `Dispatch` replaces filtered-route fan-out (delete Rule 2).
+3. **Stage 3 (analyzer)**: `Coven.Analyzers` with COVEN001–006, wired into `Directory.Build.props`.
 4. **Stage 4 (deletion)**: remove superseded validation rules and the runtime throw for streaming+tools. Deleted code is the metric of success.
 
 ## Checklist
@@ -193,9 +199,9 @@ Breaking — target a major version. Staged so each stage ships value alone:
 - [ ] `Connected<TManifest>` evidence tokens; `Route` constrained by `IProduces<>`/`IConsumes<>`
 - [ ] Fused transmuter registration at `Done()`; delete validation Rule 4
 - [ ] Registration typestate per provider; `ToolCapability<TManifest>`; delete streaming+tools throw
-- [ ] `Stopped → Completed` as no-op transition
+- [x] `Stopped → Completed` as no-op transition (PR #73)
 - [ ] Source generator: manifests from `IProduce<>`/`IConsume<>` markers
-- [ ] Source generator: `IEntryCases<TJournal>` + `Dispatch` builder (`On` = ordered first-match alternatives; `Tee` = declared always-fire fan-out)
+- [ ] Source generator: `IEntryCases<TJournal>` + `Dispatch` builder (`On` = ordered first-match alternatives; `Tee` = declared always-fire fan-out); delete Rule 2
 - [ ] `Coven.Analyzers`: COVEN001–COVEN006
 - [ ] Shrink `Validate()`; document why each surviving rule is runtime-only
 - [ ] Migrate samples/toys/E2E to the new DSL; delete `[Obsolete]` surface

@@ -3,7 +3,7 @@ title: Durable Scrivener - Journal Contract to Distributed Semantics
 prefix: scriv
 ---
 [durable-scrivener] Durable Scrivener (planning)
-Lift IScrivener from an implicit in-memory contract to a formalized journal contract with a durable single-node implementation and a path to distributed semantics. Geas Arcana invariant #1 (re-derivability: world state reconstructs from journal alone) is the driving consumer; Coven audit found the current contract is only true of InMemoryScrivener.
+Lift IScrivener from an implicit in-memory contract to a formalized journal contract with a durable single-node implementation and a path to distributed semantics. The driving consumer is the Geas Arcana world journal, whose first invariant is re-derivability: world state reconstructs from the journal alone. Coven audit found the current contract is only true of InMemoryScrivener. Driving consumer requirements, stated here so the plan stands alone: (1) re-derivability - replaying a journal from position 1 reproduces derived state exactly; (2) every journal opens with a genesis entry carrying a schema id and major version, and readers refuse a major they do not understand; (3) undo appends a tombstone entry that references the undone position, and nothing is ever rewritten in place; (4) a replay audit can read the raw on-disk log without an export step.
 -> contract
 -> contract-tests
 -> segment-log
@@ -18,37 +18,43 @@ Lift IScrivener from an implicit in-memory contract to a formalized journal cont
 > Multi-match fan-out (Tee dispatch) is a hard requirement; every consumer owns an independent cursor - fan-out is never designed away
 > Delivery model: at-least-once plus idempotent effects, not exactly-once transport
 @guidance text/markdown ./unrepresentable-covenants.md
-@guidance text/markdown file:///D:/git/geasarcana/02-verbs-and-journal.md
 ---
 [contract] Journal Contract v1 (planning)
-Promote implicit guarantees to documented IScrivener contract: dense monotonic positions from 1, long-range positions (remove int.MaxValue list ceiling), tail semantics (infinite, non-completing, restartable from position), WaitForAsync scan-from semantics, snapshot-vs-live ReadBackward, thread safety for concurrent writers, completion/disposal behavior, genesis + schema-version entry convention, tombstone convention (undo appends, never rewrites).
+Promote implicit guarantees to documented IScrivener contract: dense monotonic positions from 1, long-range positions (remove int.MaxValue list ceiling, whose check also races writers today), tail semantics (infinite, non-completing, restartable from position), WaitForAsync scan-from semantics, snapshot-vs-live ReadBackward, thread safety for concurrent writers, completion/disposal behavior, genesis + schema-version entry convention, tombstone convention (undo appends, never rewrites).
 > Positions stay dense and monotonic per journal - this is the load-bearing decision that forces a single position authority per journal
 > Genesis/schema-version and tombstones adopted from the Geas journal design so the contract serves it natively
-> WaitFor semantics split: level-triggered replay becomes explicit; edge-triggered waits become cursor-based (fixes ContractDaemon WaitFor/WaitForFailure replaying history)
+> WaitFor semantics split: level-triggered replay becomes explicit; edge-triggered waits become cursor-based (fixes ContractDaemon WaitFor/WaitForFailure replaying history). Decide what WaitFor(Completed) means for a daemon that never started, since Stopped -> Completed is now a silent no-op (PR #73)
 ---
 [contract-tests] Cross-Implementation Contract Suite (notstarted)
 One test suite that every IScrivener implementation must pass: InMemory, durable, distributed. Position density, concurrent write ordering, tail-from-position, backward snapshot isolation, capacity, dispose/completion. This is the forcing function the abstraction never had - a second real implementation validated against the first.
 -> contract
 ---
 [cursors] Durable Consumer Cursors (planning)
-Per-consumer named cursors (pump id, daemon id) persisted alongside the journal. Pumps tail from cursor, not from 0. Retell/replay becomes an explicit operation (new consumer or cursor reset), never an accident of process restart. Daemon-event journal moves to cursor-based waits.
+Per-consumer named cursors (pump id, daemon id) persisted alongside the journal. Pumps tail from cursor, not from 0. Retell/replay becomes an explicit operation (new consumer or cursor reset), never an accident of process restart. Daemon-event journal moves to cursor-based waits. Scope is every journal consumer, not only covenant pumps: branch sessions and daemons also tail from 0 today, and against a hydrated journal they would re-prompt models and re-send chat on every restart.
 -> contract
+-> segment-log
 > Cursor ownership follows the Tee model: every fan-out consumer has its own cursor; exclusive On groups share one
+> Pump cursors are keyed by route identity, which comes from the Dispatch model in unrepresentable-covenants.md; today's RouteDescriptor is anonymous and lambda routes cannot be named
 ---
 [segment-log] Single-Node Durable Scrivener (notstarted)
 Append-only segmented log (JSONL segments + index), fsync policy configurable (per-write for canon journals, batched for telemetry), atomic segment rotation. Write path returns position only after durability per policy. No silent drop on shutdown - flush failures scream.
 -> contract
 -> contract-tests
-> JSONL per Geas journal schema so geas canon --replay reads the raw log without an export step
+> JSONL framing is fixed; entry payload format stays behind IEntrySerializer (moved out of the FileScrivener package) so Coven's log format does not depend on any one consumer's schema. Geas supplies a serializer for its journal schema, so geas canon --replay still reads the raw log without an export step
 ---
 [hydration] Startup Hydration + Crash Recovery (notstarted)
 On open: scan segments, verify genesis + schema major, rebuild index, truncate torn tail writes (last-line partial JSON), resume position sequence. Kill -9 during write must recover to a consistent prefix. Recovery is loud: torn writes logged, never silently skipped.
 -> segment-log
+-> cursors
+-> dedup
+> Must not ship before cursors and dedup: a hydrated journal tailed from 0 replays every side effect
 ---
 [dedup] Idempotent Pumps (planning)
-At-least-once delivery means restart replays entries after the last durable cursor checkpoint. Transmuter effects must be idempotent or deduplicated: target-journal write dedup keyed on (source journal, source position, route id). Decide whether dedup lives in the pump (covenant machinery) or the scrivener write path.
+At-least-once delivery means restart replays entries after the last durable cursor checkpoint. Transmuter effects must be idempotent or deduplicated: target-journal write dedup keyed on (source journal, source position, route id). The dedup record must commit atomically with the target write, otherwise a crash between the two either duplicates or drops the effect. Decide whether dedup lives in the pump (covenant machinery) or the scrivener write path.
 -> cursors
 > Prefer pump-level dedup: scriveners stay dumb logs; covenant machinery owns exactly-once-effect
+> Tension to resolve: atomic commit means the target entry carries its origin (source journal, position, route id) as envelope metadata the scrivener stores but does not interpret. That keeps scriveners dumb about dedup while still making the check durable
+> Covers pump effects only; daemon effects outside the covenant (model calls, chat sends) rely on cursors, not dedup
 ---
 [retire-filescrivener] Retire FileScrivener + FlusherDaemon (notstarted)
 Current FileScrivener is an in-memory delegator with a write-behind sink: no hydration, no replay, silent buffer drop on shutdown. Superseded by segment-log. Delete per guidelines/coding.md; migrate FileScrivenerConsole toy to the durable scrivener as its smoke test.
@@ -59,16 +65,17 @@ Current FileScrivener is an in-memory delegator with a write-behind sink: no hyd
 Dense monotonic positions require a single sequencer per journal. Design the minimal authority: single-writer lease (one node owns append for a journal, others forward), fencing tokens on lease transfer, no multi-master position assignment ever.
 -> contract
 > Rejected: sparse/vector positions and CRDT merge - Geas source-scoped contradiction is content at the semantic layer, but position order stays total
+> Consequence: write throughput scales by journal count, not node count. The journal is the sharding unit, and a hot journal is bounded by one leader
 ---
 [replication] Replicated Journal Backend (planning)
-Replicate the segment log: leader append + follower sync, read-your-writes on leader, followers serve tails with bounded lag. Decision gate first: build minimal replication vs adapt an existing log (NATS JetStream / Kafka / Redis Streams) behind the same contract suite. Adopt if the contract tests pass unmodified; build only if adapters distort the contract.
+Replicate the segment log: leader append + follower sync, read-your-writes on leader, followers serve tails with bounded lag. Decision gate first: build minimal replication vs adapt an existing log (NATS JetStream / Kafka / Redis Streams) behind the same contract suite. An adapter may map the backend's native offsets to dense per-journal positions; beyond that mapping, adopt if the contract tests pass unmodified, build only if adapters distort the contract.
 -> sequencer
 -> segment-log
 -> contract-tests
 > The contract suite is the adopt-vs-build referee - whichever backend passes it without contract exceptions wins
+> Offset mapping is allowed explicitly because no candidate stores dense-from-1 positions per logical journal natively; without it the gate would pre-decide build
 ---
 [geas-integration] Geas Journal on Durable Scrivener (notstarted)
 Geas world folder journal.jsonl backed by the durable scrivener: genesis entry, schema geas/1, tombstone undo, canon --replay as the re-derivability audit running the hydration path. First external consumer; its journal audit benchmark doubles as Coven's durability acceptance test.
 -> hydration
 -> cursors
-@guidance text/markdown file:///D:/git/geasarcana/00-machine.md
