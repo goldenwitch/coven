@@ -6,7 +6,7 @@ POSIX leaf for the Coven FileSystem branch — sandboxed file I/O backed by `Sys
 
 - `PosixFileSystemDaemon`: leaf daemon that tails the FileSystem journal, services `FileRead` commands, and writes `FileContent` / `FileFailure` entries back.
 - `PosixFileOperations`: sandboxed read logic with path resolution confined to a configured root directory.
-- `FileOperationResult`: internal discriminated union (`Success`, `NotFound`, `ReadFailed`).
+- `FileOperationResult`: internal discriminated union (`Success`, `NotFound`, `AccessDenied`, `ReadFailed`).
 - `PosixFileSystemConfig`: configuration POCO (`Root` — the sandbox boundary).
 - `UsePosixFileSystem`: extension method on `CovenServiceBuilder` that registers the journal, config, operations, and daemon and returns a `BranchManifest`.
 
@@ -42,6 +42,7 @@ services.BuildCoven(c =>
 
 - Sandbox checks are enforced after canonical path resolution and per-component symlink resolution, so parent-directory symlinks cannot tunnel reads outside the configured root.
 - Prefix checks are OS-aware: Windows paths compare case-insensitively, while Linux/macOS comparisons stay case-sensitive to avoid same-prefix escapes that differ only by case.
+- Accepted risk (time-of-check to time-of-use): containment is verified on the resolved path, then the file is opened by path. A process that can rewrite the tree under the root between those two steps (for example, swapping a checked directory for a symlink) can redirect a read outside the root. The sandbox confines caller-chosen paths, such as an agent's tool arguments; keep the root free of concurrent writes by untrusted processes. Handle-based verification (open first, then check the opened file's final path) would close the window and needs platform-specific APIs.
 
 ## See Also
 

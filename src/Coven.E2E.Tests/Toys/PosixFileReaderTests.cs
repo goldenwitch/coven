@@ -3,6 +3,7 @@
 using Coven.Chat;
 using Coven.Chat.Console;
 using Coven.Core.Covenants;
+using Coven.E2E.Tests.Infrastructure;
 using Coven.FileSystem;
 using Coven.FileSystem.Posix;
 using Coven.Testing.Harness;
@@ -183,7 +184,7 @@ public sealed class PosixFileReaderTests : IDisposable
     /// <summary>
     /// A symlink inside the sandbox cannot redirect reads to a file outside the root.
     /// </summary>
-    [Fact]
+    [SymlinkFact]
     public async Task ReadThroughParentSymlinkReturnsAccessDenied()
     {
         string outsideDir = Path.Combine(Path.GetTempPath(), $"coven-posix-outside-{Guid.NewGuid():N}");
@@ -192,24 +193,7 @@ public sealed class PosixFileReaderTests : IDisposable
 
         try
         {
-            string linkPath = Path.Combine(_tempDir, "linked");
-
-            try
-            {
-                Directory.CreateSymbolicLink(linkPath, outsideDir);
-            }
-            catch (UnauthorizedAccessException)
-            {
-                return;
-            }
-            catch (PlatformNotSupportedException)
-            {
-                return;
-            }
-            catch (IOException)
-            {
-                return;
-            }
+            Directory.CreateSymbolicLink(Path.Combine(_tempDir, "linked"), outsideDir);
 
             WriteFile("inside.txt", "inside sandbox");
 
@@ -240,14 +224,9 @@ public sealed class PosixFileReaderTests : IDisposable
     /// <summary>
     /// On case-sensitive platforms, a sibling path differing only by case must still be rejected.
     /// </summary>
-    [Fact]
+    [LinuxFact]
     public async Task ReadSiblingPathDifferingOnlyByCaseReturnsAccessDeniedOnLinux()
     {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
-
         string parentDir = Directory.GetParent(_tempDir)!.FullName;
         string rootName = Path.GetFileName(_tempDir);
         string siblingName = rootName.ToUpperInvariant();

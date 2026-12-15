@@ -7,6 +7,16 @@ namespace Coven.FileSystem.Posix;
 /// <summary>
 /// Sandboxed POSIX file operations. Owns path resolution, security boundary, and System.IO calls.
 /// </summary>
+/// <remarks>
+/// Containment is checked on the path as it resolves at the time of the check: canonicalization plus
+/// per-component symlink resolution. The file is then opened by path, so there is a window between the check
+/// and the open (time-of-check to time-of-use). A process that can modify the tree under the root during that
+/// window, for example by swapping a checked directory for a symlink, can redirect the read outside the root.
+/// This is an accepted risk: the sandbox confines paths chosen by the caller (such as an LLM's tool arguments),
+/// on the assumption that nothing hostile writes under the root concurrently. Closing the window requires
+/// handle-based checks (open first, then verify the opened handle's final path, or open each component
+/// without following links), which need platform-specific APIs.
+/// </remarks>
 internal sealed class PosixFileOperations(
     PosixFileSystemConfig config,
     ILogger<PosixFileOperations> logger)

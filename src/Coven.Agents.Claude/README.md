@@ -62,6 +62,31 @@ ClaudeClientConfig cfg = new()
 
 When enabled, thinking content streams as `ClaudeAfferentThinkingChunk` entries and is converted to `AgentAfferentThoughtChunk` for the agent journal.
 
+### Tool Calling
+
+`EnableTools()` lets Claude call tools that other branches serve through the covenant. Claude is offered every `ToolDefinition` registered in DI, for example the `read_file` tool from `Coven.Agents.FileSystem`:
+
+```csharp
+builder.Services.AddFileSystemCompanion(); // registers the read_file ToolDefinition and its transmuters
+
+builder.Services.BuildCoven(coven =>
+{
+    BranchManifest agents = coven.UseClaudeAgents(cfg, reg => reg.EnableTools());
+    BranchManifest filesystem = coven.UsePosixFileSystem(root);
+
+    coven.Covenant()
+        .Connect(agents)
+        .Connect(filesystem)
+        .Routes(c => c.RouteFileSystemTools());
+});
+```
+
+- Each `tool_use` block becomes a `ClaudeToolUse` entry and an `AgentToolCall` whose `CorrelationId` is the tool_use id; the covenant routes it to the branch that serves the tool.
+- The branch's answer comes back as `AgentToolResult` or `AgentToolFailure` and is sent to Claude as a `tool_result` (failures with `is_error: true`). Claude then continues the turn.
+- A tool name that is not registered gets an immediate `is_error` tool_result.
+- One prompt allows up to 25 tool round trips.
+- Tools require the non-streaming gateway: combining `EnableTools()` with `EnableStreaming()` throws at registration.
+
 ## Override Policies (Streaming)
 
 ```csharp
@@ -92,6 +117,8 @@ services.AddScoped<IWindowPolicy<AgentAfferentThoughtChunk>>(_ =>
 | `ClaudeThought` | Incoming | Complete thinking content |
 | `ClaudeAck` | Internal | Synchronization acknowledgement |
 | `ClaudeStreamCompleted` | Incoming | Marks end of streaming response |
+| `ClaudeToolUse` | Incoming | Claude requested a tool call (tools enabled) |
+| `ClaudeToolResult` | Outgoing | Tool result returned to Claude (tools enabled) |
 
 ## Notes
 
