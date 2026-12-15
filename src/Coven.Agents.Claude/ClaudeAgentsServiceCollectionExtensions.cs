@@ -67,6 +67,7 @@ public static class ClaudeAgentsServiceCollectionExtensions
         else
         {
             services.AddScoped(_ => registration);
+            services.TryAddKeyedSingleton(ClaudeRequestGatewayConnection.HttpClientKey, (_, _) => ClaudeRequestGatewayConnection.CreateDefaultHttpClient());
             services.TryAddScoped<IClaudeGatewayConnection, ClaudeRequestGatewayConnection>();
         }
 
