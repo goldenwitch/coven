@@ -11,6 +11,14 @@ using Microsoft.Extensions.Logging;
 
 namespace Coven.Agents.Claude;
 
+/// <summary>
+/// Request/response (non-streaming) gateway to the Claude Messages API, including the tool-call loop.
+/// </summary>
+/// <remarks>
+/// The HTTP transport is injected as a keyed <see cref="HttpClient"/> (<see cref="HttpClientKey"/>) so the
+/// gateway's own logic can be exercised against a stubbed handler. Authentication and versioning headers
+/// are applied per request, so the injected client needs no pre-configuration.
+/// </remarks>
 internal sealed class ClaudeRequestGatewayConnection(
     ClaudeClientConfig configuration,
     [FromKeyedServices("Coven.InternalClaudeScrivener")] IScrivener<ClaudeEntry> journal,
@@ -18,9 +26,15 @@ internal sealed class ClaudeRequestGatewayConnection(
     IClaudeTranscriptBuilder transcriptBuilder,
     ITransmuter<ClaudeClientConfig, ClaudeRequestOptions> responseOptionsTransmuter,
     IEnumerable<ToolDefinition> tools,
-    ClaudeRegistration registration) : IClaudeGatewayConnection, IAsyncDisposable
+    ClaudeRegistration registration,
+    [FromKeyedServices(ClaudeRequestGatewayConnection.HttpClientKey)] HttpClient httpClient) : IClaudeGatewayConnection
 {
-    private static readonly JsonSerializerOptions _serializerOptions = new()
+    /// <summary>DI key of the <see cref="HttpClient"/> used to call the Messages API.</summary>
+    internal const string HttpClientKey = "Coven.InternalClaudeHttpClient";
+
+    internal const string AnthropicVersion = "2023-06-01";
+
+    internal static JsonSerializerOptions SerializerOptions { get; } = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
@@ -32,7 +46,7 @@ internal sealed class ClaudeRequestGatewayConnection(
     private readonly IClaudeTranscriptBuilder _transcriptBuilder = transcriptBuilder ?? throw new ArgumentNullException(nameof(transcriptBuilder));
     private readonly ITransmuter<ClaudeClientConfig, ClaudeRequestOptions> _responseOptionsTransmuter = responseOptionsTransmuter ?? throw new ArgumentNullException(nameof(responseOptionsTransmuter));
     private readonly List<ClaudeToolDefinition> _tools = registration.ToolsEnabled ? BuildToolDefinitions(tools) : [];
-    private readonly HttpClient _httpClient = CreateHttpClient(configuration);
+    private readonly HttpClient _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
 
     public Task ConnectAsync()
     {
@@ -81,7 +95,7 @@ internal sealed class ClaudeRequestGatewayConnection(
                 // Unregistered tool names get an immediate error tool_result instead of a
                 // journal round-trip — nothing downstream routes them, and waiting would hang.
                 long? firstToolUsePos = null;
-                List<string> pendingToolUseIds = [];
+                List<ClaudeToolUse> pendingToolUses = [];
                 List<ClaudeContentBlock> toolResultBlocks = [];
                 foreach (ClaudeContentBlock block in toolUseBlocks)
                 {
@@ -113,20 +127,21 @@ internal sealed class ClaudeRequestGatewayConnection(
                         Model: model);
                     long pos = await _journal.WriteAsync(toolUseEntry, cancellationToken).ConfigureAwait(false);
                     firstToolUsePos ??= pos;
-                    pendingToolUseIds.Add(toolUseId);
+                    pendingToolUses.Add(toolUseEntry);
                 }
 
                 // Append assistant message with tool_use content to conversation
                 List<ClaudeContentBlock> assistantContent = [.. messagesResponse.Content!];
                 messages.Add(new ClaudeMessage { Role = "assistant", Content = ClaudeMessageContent.FromBlocks(assistantContent) });
 
-                // Wait for all tool results (routed back via covenant → session pump)
-                foreach (string toolUseId in pendingToolUseIds)
+                // Wait for all tool results (routed back via covenant → session pump) concurrently,
+                // so each call's timeout runs from the same moment and results are taken as they arrive.
+                ClaudeToolResult[] results = firstToolUsePos is long afterPosition
+                    ? await Task.WhenAll(pendingToolUses.Select(
+                        toolUse => WaitForToolResultAsync(afterPosition - 1, toolUse, cancellationToken))).ConfigureAwait(false)
+                    : [];
+                foreach (ClaudeToolResult result in results)
                 {
-                    (_, ClaudeToolResult result) = await _journal.WaitForAsync<ClaudeToolResult>(
-                        firstToolUsePos!.Value - 1,
-                        r => r.ToolUseId == toolUseId,
-                        cancellationToken).ConfigureAwait(false);
                     toolResultBlocks.Add(new ClaudeContentBlock
                     {
                         Type = "tool_result",
@@ -163,12 +178,40 @@ internal sealed class ClaudeRequestGatewayConnection(
         }
     }
 
-    public ValueTask DisposeAsync()
+    /// <summary>
+    /// Waits for the result of one tool call. If none arrives within <see cref="ClaudeClientConfig.ToolResultTimeout"/>,
+    /// journals an error result instead, so the model can react and the transcript stays well-formed.
+    /// </summary>
+    private async Task<ClaudeToolResult> WaitForToolResultAsync(long afterPosition, ClaudeToolUse toolUse, CancellationToken cancellationToken)
     {
-        _httpClient.Dispose();
-        GC.SuppressFinalize(this);
-        return ValueTask.CompletedTask;
+        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_configuration.ToolResultTimeout);
+        try
+        {
+            (_, ClaudeToolResult result) = await _journal.WaitForAsync<ClaudeToolResult>(
+                afterPosition,
+                r => r.ToolUseId == toolUse.ToolUseId,
+                timeout.Token).ConfigureAwait(false);
+            return result;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            ClaudeLog.ToolResultTimedOut(_logger, toolUse.ToolName, toolUse.ToolUseId, _configuration.ToolResultTimeout);
+            ClaudeToolResult timedOut = new(
+                Sender: "claude",
+                ToolUseId: toolUse.ToolUseId,
+                Result: $"Tool '{toolUse.ToolName}' returned no result within {_configuration.ToolResultTimeout}.",
+                IsError: true);
+            await _journal.WriteAsync(timedOut, cancellationToken).ConfigureAwait(false);
+            return timedOut;
+        }
     }
+
+    /// <summary>Creates the default transport registered under <see cref="HttpClientKey"/>.</summary>
+    internal static HttpClient CreateDefaultHttpClient() => new()
+    {
+        Timeout = TimeSpan.FromMinutes(5)
+    };
 
     private async Task<ClaudeMessagesResponse> SendRequestAsync(
         List<ClaudeMessage> messages,
@@ -192,14 +235,17 @@ internal sealed class ClaudeRequestGatewayConnection(
         string path = BuildPath();
         using HttpRequestMessage httpRequest = new(HttpMethod.Post, path)
         {
-            Content = new StringContent(JsonSerializer.Serialize(request, _serializerOptions), Encoding.UTF8, "application/json")
+            Content = new StringContent(JsonSerializer.Serialize(request, SerializerOptions), Encoding.UTF8, "application/json")
         };
+        httpRequest.Headers.Add("x-api-key", _configuration.ApiKey);
+        httpRequest.Headers.Add("anthropic-version", AnthropicVersion);
+        httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
         using HttpResponseMessage response = await _httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
         await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
 
         string responseBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        return JsonSerializer.Deserialize<ClaudeMessagesResponse>(responseBody, _serializerOptions)
+        return JsonSerializer.Deserialize<ClaudeMessagesResponse>(responseBody, SerializerOptions)
             ?? throw new InvalidOperationException("Failed to deserialize Claude response.");
     }
 
@@ -209,28 +255,25 @@ internal sealed class ClaudeRequestGatewayConnection(
         return $"{baseUrl}/v1/messages";
     }
 
-    private static HttpClient CreateHttpClient(ClaudeClientConfig configuration)
-    {
-        HttpClient client = new()
-        {
-            Timeout = TimeSpan.FromMinutes(5)
-        };
-        client.DefaultRequestHeaders.Add("x-api-key", configuration.ApiKey);
-        client.DefaultRequestHeaders.Add("anthropic-version", "2023-06-01");
-        client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        return client;
-    }
-
-    private static List<ClaudeToolDefinition> BuildToolDefinitions(IEnumerable<ToolDefinition> tools)
+    /// <summary>
+    /// Converts registered tool definitions to Claude's wire format. The Messages API requires an
+    /// <c>input_schema</c> for every tool, so a tool without one advertises an empty object schema.
+    /// A schema that is not valid JSON fails fast, naming the tool.
+    /// </summary>
+    internal static List<ClaudeToolDefinition> BuildToolDefinitions(IEnumerable<ToolDefinition> tools)
     {
         List<ClaudeToolDefinition> definitions = [];
         foreach (ToolDefinition tool in tools)
         {
-            JsonElement? inputSchema = null;
-            if (tool.InputSchema is not null)
+            JsonElement inputSchema;
+            try
             {
-                using JsonDocument doc = JsonDocument.Parse(tool.InputSchema);
+                using JsonDocument doc = JsonDocument.Parse(tool.InputSchema ?? EmptyObjectSchema);
                 inputSchema = doc.RootElement.Clone();
+            }
+            catch (JsonException ex)
+            {
+                throw new InvalidOperationException($"Tool '{tool.Name}' has an InputSchema that is not valid JSON.", ex);
             }
             definitions.Add(new ClaudeToolDefinition
             {
@@ -241,6 +284,8 @@ internal sealed class ClaudeRequestGatewayConnection(
         }
         return definitions;
     }
+
+    private const string EmptyObjectSchema = """{"type":"object","properties":{}}""";
 
     private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {

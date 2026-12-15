@@ -42,6 +42,7 @@ services.AddClaudeAgents(cfg, registration =>
 | `StopSequences` | | List of sequences that stop generation |
 | `HistoryClip` | | Max transcript items to include (defaults to unlimited when unset) |
 | `ExtendedThinking` | | Extended thinking configuration |
+| `ToolResultTimeout` | | With tools enabled: how long to wait for each tool call's result before answering the model with an `is_error` tool_result (default 5 minutes; `Timeout.InfiniteTimeSpan` waits until cancellation). Parallel tool calls in one turn are awaited concurrently. |
 
 ### Extended Thinking
 
@@ -96,7 +97,8 @@ services.AddScoped<IWindowPolicy<AgentAfferentThoughtChunk>>(_ =>
 ## Notes
 
 - Uses lightweight REST bindings with `HttpClient` to avoid external SDK dependencies.
-- API key is sent via `x-api-key` header; uses `anthropic-version: 2023-06-01`.
+- API key is sent via `x-api-key` header; uses `anthropic-version: 2023-06-01`. Both are set per request.
+- The non-streaming gateway takes its `HttpClient` from DI (keyed singleton `"Coven.InternalClaudeHttpClient"`, registered with `TryAdd`). Register your own under that key before `AddClaudeAgents` to supply a custom handler, such as a proxy or a stub transport in tests.
 - Thinking chunks are surfaced as thought entries where available (extended thinking models).
 - Ensure outbound HTTPS is permitted to `api.anthropic.com`.
 
