@@ -36,6 +36,7 @@
     <ProjectReference Include="..\Coven.Scriveners.FileScrivener\Coven.Scriveners.FileScrivener.csproj" />
     <ProjectReference Include="..\Coven.FileSystem\Coven.FileSystem.csproj" />
     <ProjectReference Include="..\Coven.FileSystem.Posix\Coven.FileSystem.Posix.csproj" />
+    <ProjectReference Include="..\Coven.Agents.FileSystem\Coven.Agents.FileSystem.csproj" />
   </ItemGroup>
 
 </Project>
