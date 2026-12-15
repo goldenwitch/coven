@@ -96,7 +96,8 @@ services.AddScoped<IWindowPolicy<AgentAfferentThoughtChunk>>(_ =>
 ## Notes
 
 - Uses lightweight REST bindings with `HttpClient` to avoid external SDK dependencies.
-- API key is sent via `x-api-key` header; uses `anthropic-version: 2023-06-01`.
+- API key is sent via `x-api-key` header; uses `anthropic-version: 2023-06-01`. Both are set per request.
+- The non-streaming gateway takes its `HttpClient` from DI (keyed singleton `"Coven.InternalClaudeHttpClient"`, registered with `TryAdd`). Register your own under that key before `AddClaudeAgents` to supply a custom handler, such as a proxy or a stub transport in tests.
 - Thinking chunks are surfaced as thought entries where available (extended thinking models).
 - Ensure outbound HTTPS is permitted to `api.anthropic.com`.
 
