@@ -93,6 +93,16 @@ Key methods:
 - `EnqueueStreamingResponseWithThoughts(thoughts, response)` - Scripts reasoning + response
 - `SentMessages` - Captures all outbound prompts for verification
 
+### VirtualClaudeGateway
+
+Scripts Claude responses in the same way. For tool calls, a scripted tool turn runs through the real `ClaudeRequestGatewayConnection` against an in-memory Messages API, so tool routing, unknown-tool handling and result collection behave as in production. This requires `EnableTools()` without streaming.
+
+Key methods:
+- `EnqueueResponse(content)` / `EnqueueStreamingResponse(chunks)` - Scripts a complete or streaming response
+- `EnqueueToolUseResponse(toolUses)` - Scripts an assistant turn asking for one or more tools; the next scripted response answers the tool results
+- `SentMessages` - Captures all outbound prompts
+- `SentToolResults` - Captures the tool_result blocks sent back to Claude (`ToolUseId`, `Content`, `IsError`)
+
 ### VirtualDiscordGateway
 
 Scripts Discord messages and captures bot responses. Uses the `IDiscordGateway` abstraction to intercept inbound/outbound message flow.

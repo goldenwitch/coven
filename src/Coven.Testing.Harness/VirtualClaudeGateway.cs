@@ -16,11 +16,19 @@ namespace Coven.Testing.Harness;
 /// from Coven.Agents.Claude via InternalsVisibleTo.
 /// The gateway stores a reference to the daemon scope's service provider,
 /// allowing it to resolve the correct scoped scrivener instance when emitting responses.
+/// <para>
+/// A scripted <see cref="ScriptedClaudeToolUseResponse"/> is played through the real
+/// <see cref="ClaudeRequestGatewayConnection"/>, backed by an in-memory Messages API that serves the
+/// following scripted responses. Tool routing, unknown-tool handling and result collection therefore run
+/// as in production; the tool_result blocks sent back are captured in <see cref="SentToolResults"/>.
+/// This requires tools to be enabled (<c>EnableTools()</c>) and streaming to be off.
+/// </para>
 /// </remarks>
 public sealed class VirtualClaudeGateway : IClaudeGatewayConnection
 {
     private readonly Queue<IScriptedClaudeResponse> _responses = new();
     private readonly List<ClaudeEfferent> _sentMessages = [];
+    private readonly List<ClaudeSentToolResult> _sentToolResults = [];
     private readonly Lock _lock = new();
 
     private IServiceProvider? _scopedProvider;
@@ -94,6 +102,18 @@ public sealed class VirtualClaudeGateway : IClaudeGatewayConnection
     }
 
     /// <summary>
+    /// Enqueues an assistant turn that asks for tools. Script the response that follows the tool results next.
+    /// </summary>
+    /// <param name="toolUses">The tool calls in the turn (several for parallel tool calls).</param>
+    public void EnqueueToolUseResponse(params ScriptedClaudeToolUse[] toolUses)
+    {
+        lock (_lock)
+        {
+            _responses.Enqueue(new ScriptedClaudeToolUseResponse(toolUses));
+        }
+    }
+
+    /// <summary>
     /// Enqueues a pre-built scripted response.
     /// </summary>
     /// <param name="response">The scripted response to enqueue.</param>
@@ -117,6 +137,20 @@ public sealed class VirtualClaudeGateway : IClaudeGatewayConnection
             lock (_lock)
             {
                 return [.. _sentMessages];
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets every tool_result block sent back to Claude during scripted tool turns, in send order.
+    /// </summary>
+    public IReadOnlyList<ClaudeSentToolResult> SentToolResults
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _sentToolResults];
             }
         }
     }
@@ -172,10 +206,61 @@ public sealed class VirtualClaudeGateway : IClaudeGatewayConnection
             }
         }
 
+        if (response is ScriptedClaudeToolUseResponse)
+        {
+            await PlayToolTurnAsync(response, outgoing, outgoingPosition, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         string messageId = Guid.NewGuid().ToString("N");
         DateTimeOffset timestamp = DateTimeOffset.UtcNow;
 
         await EmitResponseAsync(response, messageId, timestamp, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task PlayToolTurnAsync(
+        IScriptedClaudeResponse firstResponse,
+        ClaudeEfferent outgoing,
+        long outgoingPosition,
+        CancellationToken cancellationToken)
+    {
+        IServiceProvider provider = _scopedProvider
+            ?? throw new InvalidOperationException(
+                "VirtualClaudeGateway cannot play a tool turn: no active scope. " +
+                "Ensure SetScopedProvider is called when entering the daemon scope.");
+
+        IScriptedClaudeResponse? pending = firstResponse;
+        using VirtualClaudeMessagesHandler handler = new(
+            () =>
+            {
+                IScriptedClaudeResponse next = pending ?? DequeueDuringToolTurn();
+                pending = null;
+                return next;
+            },
+            RecordToolResults);
+        using HttpClient httpClient = new(handler);
+
+        ClaudeRequestGatewayConnection gateway = ActivatorUtilities.CreateInstance<ClaudeRequestGatewayConnection>(provider, httpClient);
+        await gateway.SendAsync(outgoing, outgoingPosition, cancellationToken).ConfigureAwait(false);
+    }
+
+    private IScriptedClaudeResponse DequeueDuringToolTurn()
+    {
+        lock (_lock)
+        {
+            return _responses.TryDequeue(out IScriptedClaudeResponse? next)
+                ? next
+                : throw new InvalidOperationException(
+                    "No scripted response available to answer tool results. Enqueue the response that follows the tool turn.");
+        }
+    }
+
+    private void RecordToolResults(IReadOnlyList<ClaudeSentToolResult> results)
+    {
+        lock (_lock)
+        {
+            _sentToolResults.AddRange(results);
+        }
     }
 
     private async Task EmitResponseAsync(
