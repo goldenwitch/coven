@@ -36,6 +36,7 @@ Package manifest
   - `Coven.Agents` at `src/Coven.Agents`
   - `Coven.Agents.OpenAI` at `src/Coven.Agents.OpenAI`
   - `Coven.Agents.Claude` at `src/Coven.Agents.Claude`
+  - `Coven.Agents.LLamaSharp` at `src/Coven.Agents.LLamaSharp`
   - `Coven.Agents.FileSystem` at `src/Coven.Agents.FileSystem`
   - `Coven.FileSystem` at `src/Coven.FileSystem`
   - `Coven.FileSystem.Posix` at `src/Coven.FileSystem.Posix`

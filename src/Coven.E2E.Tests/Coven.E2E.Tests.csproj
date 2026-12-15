@@ -25,6 +25,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- E2E pipelines are timing-sensitive; run test classes one at a time so they don't compete for cores. -->
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Coven.Testing.Harness\Coven.Testing.Harness.csproj" />
     <ProjectReference Include="..\Coven.Chat\Coven.Chat.csproj" />
     <ProjectReference Include="..\Coven.Chat.Console\Coven.Chat.Console.csproj" />

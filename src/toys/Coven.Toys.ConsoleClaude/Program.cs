@@ -20,7 +20,9 @@ ConsoleClientConfig consoleConfig = new()
 
 ClaudeClientConfig claudeConfig = new()
 {
-    ApiKey = Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY") ?? "", // set your key or use env var
+    // Set the ANTHROPIC_API_KEY environment variable (or replace this expression with your key).
+    ApiKey = Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")
+        ?? throw new InvalidOperationException("ANTHROPIC_API_KEY environment variable is required."),
     Model = Environment.GetEnvironmentVariable("CLAUDE_MODEL") ?? "claude-sonnet-4-20250514",
     SystemPrompt = "You are a helpful assistant."
 };

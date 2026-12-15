@@ -21,12 +21,12 @@ public static class ClaudeCovenBuilderExtensions
         => UseClaudeAgents(coven, config, null);
 
     /// <summary>
-    /// Adds Claude agents integration with optional streaming configuration
+    /// Adds Claude agents integration with optional streaming or tool-calling configuration
     /// and returns a manifest for declarative covenant configuration.
     /// </summary>
     /// <param name="coven">The coven builder.</param>
     /// <param name="config">Claude client configuration.</param>
-    /// <param name="configure">Optional callback to configure streaming behavior.</param>
+    /// <param name="configure">Optional callback to enable streaming (<see cref="ClaudeRegistration.EnableStreaming"/>) or tool calling (<see cref="ClaudeRegistration.EnableTools"/>).</param>
     /// <returns>A manifest declaring what the Claude branch produces and consumes.</returns>
     /// <remarks>
     /// <para>The Claude agents branch (non-streaming):</para>
@@ -40,6 +40,12 @@ public static class ClaudeCovenBuilderExtensions
     /// <item><description><see cref="AgentAfferentChunk"/> (response chunks)</description></item>
     /// <item><description><see cref="AgentAfferentThoughtChunk"/> (thought chunks)</description></item>
     /// </list>
+    /// <para>When tools are enabled (non-streaming only):</para>
+    /// <list type="bullet">
+    /// <item><description>Produces: <see cref="AgentToolCall"/> (one per tool_use block; <c>CorrelationId</c> is the tool_use id)</description></item>
+    /// <item><description>Consumes: <see cref="AgentToolResult"/> and <see cref="AgentToolFailure"/> (sent back to Claude as tool_result; failures with <c>is_error</c>)</description></item>
+    /// </list>
+    /// <para>The tools offered to Claude are every <see cref="ToolDefinition"/> registered in the service collection.</para>
     /// </remarks>
     public static BranchManifest UseClaudeAgents(
         this CovenServiceBuilder coven,

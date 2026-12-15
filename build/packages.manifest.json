@@ -11,6 +11,7 @@
     { "id": "Coven.Agents",             "path": "src/Coven.Agents" },
     { "id": "Coven.Agents.OpenAI",      "path": "src/Coven.Agents.OpenAI" },
     { "id": "Coven.Agents.Claude",      "path": "src/Coven.Agents.Claude" },
+    { "id": "Coven.Agents.LLamaSharp",  "path": "src/Coven.Agents.LLamaSharp" },
     { "id": "Coven.Agents.FileSystem",  "path": "src/Coven.Agents.FileSystem" },
 
     { "id": "Coven.FileSystem",         "path": "src/Coven.FileSystem" },

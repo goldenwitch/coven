@@ -46,6 +46,7 @@
     <PackageVersion Include="Coven.Agents" Version="2.0.1" />
     <PackageVersion Include="Coven.Agents.OpenAI" Version="2.0.1" />
     <PackageVersion Include="Coven.Agents.Claude" Version="2.0.1" />
+    <PackageVersion Include="Coven.Agents.LLamaSharp" Version="2.0.1" />
     <PackageVersion Include="Coven.Agents.FileSystem" Version="2.0.1" />
     <PackageVersion Include="Coven.FileSystem" Version="2.0.1" />
     <PackageVersion Include="Coven.FileSystem.Posix" Version="2.0.1" />
