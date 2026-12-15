@@ -21,6 +21,9 @@ internal static partial class ClaudeLog
     [LoggerMessage(Level = LogLevel.Warning, Message = "Claude requested unregistered tool {ToolName} (tool_use {ToolUseId}); returning error tool_result")]
     public static partial void UnknownToolRequested(ILogger logger, string toolName, string toolUseId);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Claude tool {ToolName} (tool_use {ToolUseId}) returned no result within {Timeout}; returning error tool_result")]
+    public static partial void ToolResultTimedOut(ILogger logger, string toolName, string toolUseId, TimeSpan timeout);
+
     [LoggerMessage(Level = LogLevel.Trace, Message = "Claude stream line: {Line}")]
     public static partial void StreamLine(ILogger logger, string line);
 

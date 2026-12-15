@@ -43,6 +43,10 @@ public static class ClaudeAgentsServiceCollectionExtensions
         {
             throw new ArgumentException("ClaudeClientConfig.Model is required.");
         }
+        if (config.ToolResultTimeout <= TimeSpan.Zero && config.ToolResultTimeout != Timeout.InfiniteTimeSpan)
+        {
+            throw new ArgumentException("ClaudeClientConfig.ToolResultTimeout must be positive or Timeout.InfiniteTimeSpan.");
+        }
 
         services.AddScoped(_ => config);
 

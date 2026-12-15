@@ -39,6 +39,13 @@ public sealed class ClaudeClientConfig
 
     /// <summary>Gets or sets the extended thinking configuration.</summary>
     public ExtendedThinkingConfig? ExtendedThinking { get; set; }
+
+    /// <summary>
+    /// Gets or sets how long the gateway waits for each tool call's result before answering the model with an
+    /// <c>is_error</c> tool_result instead (default 5 minutes). Use <see cref="Timeout.InfiniteTimeSpan"/> to wait
+    /// until the session is cancelled. Applies only when tools are enabled.
+    /// </summary>
+    public TimeSpan ToolResultTimeout { get; set; } = TimeSpan.FromMinutes(5);
 }
 
 /// <summary>

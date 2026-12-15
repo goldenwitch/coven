@@ -42,6 +42,7 @@ services.AddClaudeAgents(cfg, registration =>
 | `StopSequences` | | List of sequences that stop generation |
 | `HistoryClip` | | Max transcript items to include (defaults to unlimited when unset) |
 | `ExtendedThinking` | | Extended thinking configuration |
+| `ToolResultTimeout` | | With tools enabled: how long to wait for each tool call's result before answering the model with an `is_error` tool_result (default 5 minutes; `Timeout.InfiniteTimeSpan` waits until cancellation). Parallel tool calls in one turn are awaited concurrently. |
 
 ### Extended Thinking
 

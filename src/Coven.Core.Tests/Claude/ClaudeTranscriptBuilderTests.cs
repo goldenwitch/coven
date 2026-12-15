@@ -54,6 +54,27 @@ public sealed class ClaudeTranscriptBuilderTests
     }
 
     [Fact]
+    public async Task LateDuplicateToolResultIsNotReplayed()
+    {
+        // The gateway answered tu-a with a timeout error; the real result arrived after the turn ended.
+        JsonElement messages = await BuildWireMessagesAsync(
+            [
+                new ClaudeEfferent("user", "read a"),
+                ToolUse("tu-a"),
+                new ClaudeToolResult("claude", "tu-a", "timed out", IsError: true),
+                new ClaudeAfferent("claude", "the read timed out", "msg-2", DateTimeOffset.UnixEpoch, "claude-test"),
+                new ClaudeToolResult("filesystem", "tu-a", "a body"),
+            ],
+            new ClaudeEfferent("user", "try again"));
+
+        Assert.Equal(
+            ["user", "assistant", "user", "assistant", "user"],
+            messages.EnumerateArray().Select(m => m.GetProperty("role").GetString()));
+        Assert.Equal("timed out", messages[2].GetProperty("content")[0].GetProperty("content").GetString());
+        Assert.Equal("try again", messages[4].GetProperty("content").GetString());
+    }
+
+    [Fact]
     public async Task AdjacentTextAndBlockMessagesMergeIntoOneBlockArray()
     {
         // A turn whose tool loop ended without a final answer leaves tool results directly before the next prompt.

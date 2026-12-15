@@ -18,7 +18,7 @@ internal sealed class ClaudeTranscriptBuilder(
 
     public async Task<List<ClaudeMessage>> BuildAsync(ClaudeEfferent outgoing, long outgoingPosition, int? historyClip, CancellationToken cancellationToken)
     {
-        List<ClaudeMessage> messages = [];
+        List<ClaudeEntry> history = [];
         int maxMessages = historyClip ?? int.MaxValue;
 
         // Read entries backwards from the journal (most recent first)
@@ -30,18 +30,31 @@ internal sealed class ClaudeTranscriptBuilder(
                 or ClaudeToolUse
                 or ClaudeToolResult)
             {
-                ClaudeMessage message = await _entryTransmuter.Transmute(entry, cancellationToken).ConfigureAwait(false);
-                messages.Add(message);
+                history.Add(entry);
             }
 
-            if (messages.Count >= maxMessages)
+            if (history.Count >= maxMessages)
             {
                 break;
             }
         }
 
         // Reverse to get chronological order (oldest first)
-        messages.Reverse();
+        history.Reverse();
+
+        // A tool call answers once: when a result arrives after the gateway already answered the call
+        // (e.g. with a timeout error), the later result is not replayed.
+        HashSet<string> answeredToolUseIds = [];
+        List<ClaudeMessage> messages = [];
+        foreach (ClaudeEntry entry in history)
+        {
+            if (entry is ClaudeToolResult toolResult && !answeredToolUseIds.Add(toolResult.ToolUseId))
+            {
+                continue;
+            }
+
+            messages.Add(await _entryTransmuter.Transmute(entry, cancellationToken).ConfigureAwait(false));
+        }
 
         // Add the current outgoing message
         ClaudeMessage outgoingMessage = await _entryTransmuter.Transmute(outgoing, cancellationToken).ConfigureAwait(false);

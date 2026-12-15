@@ -17,7 +17,11 @@ internal sealed class ClaudeGatewayTestBed : IDisposable
 
     private readonly HttpClient _httpClient;
 
-    public ClaudeGatewayTestBed(Func<int, ClaudeMessagesResponse> respond, IReadOnlyList<ToolDefinition> tools, Action<ClaudeClientConfig>? configure = null)
+    public ClaudeGatewayTestBed(
+        Func<int, ClaudeMessagesResponse> respond,
+        IReadOnlyList<ToolDefinition> tools,
+        Action<ClaudeClientConfig>? configure = null,
+        Func<IScrivener<ClaudeEntry>, IScrivener<ClaudeEntry>>? decorateGatewayJournal = null)
     {
         Handler = new ScriptedClaudeHttpHandler(respond);
         _httpClient = new HttpClient(Handler);
@@ -33,7 +37,7 @@ internal sealed class ClaudeGatewayTestBed : IDisposable
 
         Gateway = new ClaudeRequestGatewayConnection(
             config,
-            Journal,
+            decorateGatewayJournal?.Invoke(Journal) ?? Journal,
             NullLogger<ClaudeRequestGatewayConnection>.Instance,
             new ClaudeTranscriptBuilder(Journal, new ClaudeEntryToMessageTransmuter()),
             new ClaudeResponseOptionsTransmuter(),
@@ -56,16 +60,16 @@ internal sealed class ClaudeGatewayTestBed : IDisposable
         await Gateway.SendAsync(outgoing, position, cancellationToken);
     }
 
-    /// <summary>Plays the covenant: answers every journaled tool_use until cancelled.</summary>
-    public async Task AnswerToolUsesAsync(Func<ClaudeToolUse, ClaudeToolResult> answer, CancellationToken cancellationToken)
+    /// <summary>Plays the covenant: answers journaled tool_use entries until cancelled; a null answer leaves the call unanswered.</summary>
+    public async Task AnswerToolUsesAsync(Func<ClaudeToolUse, ClaudeToolResult?> answer, CancellationToken cancellationToken)
     {
         try
         {
             await foreach ((long _, ClaudeEntry entry) in Journal.TailAsync(0, cancellationToken))
             {
-                if (entry is ClaudeToolUse toolUse)
+                if (entry is ClaudeToolUse toolUse && answer(toolUse) is ClaudeToolResult result)
                 {
-                    await Journal.WriteAsync(answer(toolUse), cancellationToken);
+                    await Journal.WriteAsync(result, cancellationToken);
                 }
             }
         }

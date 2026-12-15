@@ -95,7 +95,7 @@ internal sealed class ClaudeRequestGatewayConnection(
                 // Unregistered tool names get an immediate error tool_result instead of a
                 // journal round-trip — nothing downstream routes them, and waiting would hang.
                 long? firstToolUsePos = null;
-                List<string> pendingToolUseIds = [];
+                List<ClaudeToolUse> pendingToolUses = [];
                 List<ClaudeContentBlock> toolResultBlocks = [];
                 foreach (ClaudeContentBlock block in toolUseBlocks)
                 {
@@ -127,20 +127,21 @@ internal sealed class ClaudeRequestGatewayConnection(
                         Model: model);
                     long pos = await _journal.WriteAsync(toolUseEntry, cancellationToken).ConfigureAwait(false);
                     firstToolUsePos ??= pos;
-                    pendingToolUseIds.Add(toolUseId);
+                    pendingToolUses.Add(toolUseEntry);
                 }
 
                 // Append assistant message with tool_use content to conversation
                 List<ClaudeContentBlock> assistantContent = [.. messagesResponse.Content!];
                 messages.Add(new ClaudeMessage { Role = "assistant", Content = ClaudeMessageContent.FromBlocks(assistantContent) });
 
-                // Wait for all tool results (routed back via covenant → session pump)
-                foreach (string toolUseId in pendingToolUseIds)
+                // Wait for all tool results (routed back via covenant → session pump) concurrently,
+                // so each call's timeout runs from the same moment and results are taken as they arrive.
+                ClaudeToolResult[] results = firstToolUsePos is long afterPosition
+                    ? await Task.WhenAll(pendingToolUses.Select(
+                        toolUse => WaitForToolResultAsync(afterPosition - 1, toolUse, cancellationToken))).ConfigureAwait(false)
+                    : [];
+                foreach (ClaudeToolResult result in results)
                 {
-                    (_, ClaudeToolResult result) = await _journal.WaitForAsync<ClaudeToolResult>(
-                        firstToolUsePos!.Value - 1,
-                        r => r.ToolUseId == toolUseId,
-                        cancellationToken).ConfigureAwait(false);
                     toolResultBlocks.Add(new ClaudeContentBlock
                     {
                         Type = "tool_result",
@@ -174,6 +175,35 @@ internal sealed class ClaudeRequestGatewayConnection(
 
             ClaudeLog.OutboundSendSucceeded(_logger);
             return;
+        }
+    }
+
+    /// <summary>
+    /// Waits for the result of one tool call. If none arrives within <see cref="ClaudeClientConfig.ToolResultTimeout"/>,
+    /// journals an error result instead, so the model can react and the transcript stays well-formed.
+    /// </summary>
+    private async Task<ClaudeToolResult> WaitForToolResultAsync(long afterPosition, ClaudeToolUse toolUse, CancellationToken cancellationToken)
+    {
+        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_configuration.ToolResultTimeout);
+        try
+        {
+            (_, ClaudeToolResult result) = await _journal.WaitForAsync<ClaudeToolResult>(
+                afterPosition,
+                r => r.ToolUseId == toolUse.ToolUseId,
+                timeout.Token).ConfigureAwait(false);
+            return result;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            ClaudeLog.ToolResultTimedOut(_logger, toolUse.ToolName, toolUse.ToolUseId, _configuration.ToolResultTimeout);
+            ClaudeToolResult timedOut = new(
+                Sender: "claude",
+                ToolUseId: toolUse.ToolUseId,
+                Result: $"Tool '{toolUse.ToolName}' returned no result within {_configuration.ToolResultTimeout}.",
+                IsError: true);
+            await _journal.WriteAsync(timedOut, cancellationToken).ConfigureAwait(false);
+            return timedOut;
         }
     }
 
